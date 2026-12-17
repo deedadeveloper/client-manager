@@ -3,17 +3,25 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
+const crypto = require('node:crypto');
 
 const DB_FILE = path.join(__dirname, 'clients.json');
 
 function loadDB() {
     if (!fs.existsSync(DB_FILE)) {
         fs.writeFileSync(DB_FILE, JSON.stringify([], null, 2));
+        return [];
     }
     try {
-        return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    } catch {
-        return [];
+        const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+        if (!Array.isArray(parsed)) {
+            throw new Error('Database root is not an array');
+        }
+        return parsed;
+    } catch (err) {
+        console.error(`Error: Failed to parse ${DB_FILE} (${err.message}).`);
+        console.error('Refusing to overwrite corrupted data. Fix or back up clients.json first.');
+        process.exit(1);
     }
 }
 
@@ -21,10 +29,13 @@ function saveDB(data) {
     fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 }
 
-const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout
-});
+function escapeCSV(val) {
+    let str = (val ?? '').toString();
+    if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+    }
+    return `"${str.replace(/"/g, '""')}"`;
+}
 
 const [, , command, ...args] = process.argv;
 
@@ -36,17 +47,20 @@ switch (command) {
         } else {
             console.table(clients);
         }
-        process.exit(0);
         break;
     }
 
     case 'add': {
+        const rl = readline.createInterface({
+            input: process.stdin,
+            output: process.stdout
+        });
         rl.question('Client Name: ', (name) => {
             rl.question('Email / Contact: ', (contact) => {
                 rl.question('Service / Project: ', (project) => {
                     const clients = loadDB();
                     const newClient = {
-                        id: Date.now().toString(36),
+                        id: crypto.randomUUID().slice(0, 8),
                         name: name.trim(),
                         contact: contact.trim(),
                         project: project.trim(),
@@ -63,22 +77,21 @@ switch (command) {
     }
 
     case 'search': {
-        const query = args.join(' ').toLowerCase();
+        const query = args.join(' ').trim().toLowerCase();
         if (!query) {
             console.log('Please provide a search term. Usage: node client-mgr.js search <name>');
             process.exit(1);
         }
         const clients = loadDB();
-        const results = clients.filter(c => 
-            c.name.toLowerCase().includes(query) || 
-            c.project.toLowerCase().includes(query)
+        const results = clients.filter(c =>
+            (c.name ?? '').toString().toLowerCase().includes(query) ||
+            (c.project ?? '').toString().toLowerCase().includes(query)
         );
         if (results.length === 0) {
             console.log(`No clients matching "${query}".`);
         } else {
             console.table(results);
         }
-        process.exit(0);
         break;
     }
 
@@ -97,7 +110,6 @@ switch (command) {
             saveDB(clients);
             console.log(`Client ${id} deleted.`);
         }
-        process.exit(0);
         break;
     }
 
@@ -105,17 +117,16 @@ switch (command) {
         const clients = loadDB();
         if (clients.length === 0) {
             console.log('No clients to export.');
-            process.exit(0);
+            break;
         }
         const headers = ['id', 'name', 'contact', 'project', 'addedAt'];
         const csvRows = [
             headers.join(','),
-            ...clients.map(c => headers.map(h => `"${(c[h] || '').toString().replace(/"/g, '""')}"`).join(','))
+            ...clients.map(c => headers.map(h => escapeCSV(c[h])).join(','))
         ];
         const exportPath = path.join(__dirname, 'clients.csv');
         fs.writeFileSync(exportPath, csvRows.join('\n'));
         console.log(`Successfully exported ${clients.length} clients to:\n${exportPath}`);
-        process.exit(0);
         break;
     }
 
@@ -129,5 +140,4 @@ Usage:
   node client-mgr.js delete <id>          - Delete a client by ID
   node client-mgr.js export               - Export all clients to clients.csv
         `);
-        process.exit(0);
 }
